@@ -33,19 +33,57 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Cache Gradle and Robolectric
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Both caches are saved even when the gate fails: a run without them downloads every
+      # Robolectric android-all jar from Maven, and one failed download fails the gate.
+      - name: Restore Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-            ~/.m2/repository/org/robolectric
           key: ${{ runner.os }}-check-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}
           restore-keys: |
             ${{ runner.os }}-check-
 
+      # The jars Robolectric fetches at test time. Their key comes from the jars on disk after
+      # the run, so a run that fetched only some of them does not pin an incomplete set.
+      - name: Restore Robolectric jars
+        id: robolectric-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
+
       - name: Run the gate
         run: ./gradlew --no-daemon :app:check :app:verifyRoborazziDebug
+
+      - name: Save Gradle cache
+        if: ${{ !cancelled() && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+
+      - name: List Robolectric jars
+        id: robolectric-jars
+        if: ${{ !cancelled() }}
+        run: |
+          jars=$(find ~/.m2/repository/org/robolectric -name '*.jar' -printf '%P\n' 2>/dev/null | sort)
+          if [ -n "$jars" ]; then
+            echo "key=${{ runner.os }}-robolectric-$(echo "$jars" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Robolectric jars
+        if: ${{ !cancelled() && steps.robolectric-jars.outputs.key != '' && steps.robolectric-jars.outputs.key != steps.robolectric-cache.outputs.cache-matched-key }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ steps.robolectric-jars.outputs.key }}
 
       - name: Collect screenshot diffs
         if: failure()
